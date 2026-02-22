@@ -154,6 +154,14 @@ in {
         };
       };
     };
+
+    hotReloading = mkOption {
+      enable = mkEnableOption "Enable Emacs daemon hot-reloading config.";
+      elisp = mkOption {
+        type = types.str;
+        default = builtins.readFile ./hot-reloading.el;
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -161,11 +169,11 @@ in {
       [wrapper]
       ++ lib.optional cfg.icons.enable emacs-config.icons
       ++ lib.optional (!pkgs.stdenv.isDarwin) (pkgs.runCommandLocal "${cfg.name}-desktop-item" {
-          nativeBuildInputs = [pkgs.copyDesktopItems];
-          desktopItems = desktopItem;
-        } ''
-          runHook postInstall
-        '');
+        nativeBuildInputs = [pkgs.copyDesktopItems];
+        desktopItems = desktopItem;
+      } ''
+        runHook postInstall
+      '');
 
     home.file = builtins.listToAttrs (
       (lib.optional cfg.createInitFile {
@@ -181,19 +189,30 @@ in {
         };
       })
       ++ (lib.optional (
-          cfg.createManifestFile
+        (cfg.createManifestFile or cfg.hotReloading.enable)
           && emacs-config.emacsWrapper.elispManifestPath != null
-        ) {
-          name = "${cfg.directory}/${cfg.manifestFileName}";
-          value = {
-            source = emacs-config.emacsWrapper.elispManifestPath;
-          };
-        })
+      ) {
+        name = "${cfg.directory}/${cfg.manifestFileName}";
+        value = {
+          source = emacs-config.emacsWrapper.elispManifestPath;
+        };
+      })
     );
 
-    services.emacs = lib.mkIf cfg.serviceIntegration.enable {
+    services.emacs = lib.mkIf (cfg.serviceIntegration.enable or cfg.hotReloading.enable) {
       enable = true;
       package = wrapper;
     };
+
+    home.activation.hotReloadEmacsDaemon = lib.mkIf
+      cfg.hotReloading.enable
+      (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        if [ -S "''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/emacs/server" ]; then
+      ${emacs-config.emacs}/bin/emacsclient \
+        --socket-name=server \
+        --eval '(let ((manifest-file "${cfg.directory}/${cfg.manifestFileName}")) ${cfg.hotReloading.elisp})' 2>/dev/null || true
+    fi
+      '');
   };
+
 }
